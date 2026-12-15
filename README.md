@@ -66,7 +66,7 @@ Check that the site isn't listed under **Excluded Sites** in the settings. Other
 
 ### Full-res images not appearing on some sites
 
-Some sites like DuckDuckGo use strict Content Security Policy (CSP) headers that block the extension from loading full-resolution images from external domains. This is a browser-enforced security restriction that currently cannot be bypassed by the Safari extension.
+Some sites use strict Content Security Policy (CSP) headers that block the extension from loading full-resolution images from external domains. This is a browser-enforced security restriction that currently cannot be bypassed by the Safari extension.
 
 ### Zoomed videos show a frozen frame instead of playing
 
