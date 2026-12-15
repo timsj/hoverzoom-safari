@@ -141,7 +141,7 @@
       "run_at": "document_end"
     },
     {
-      "js": ["js/hooks/duckduckgo.js"],
+      "js": ["js/plugins/duckduckgo_hook.js"],
       "matches": ["*://*.duckduckgo.com/*"],
       "run_at": "document_start"
     },
