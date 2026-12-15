@@ -141,6 +141,16 @@
       "run_at": "document_end"
     },
     {
+      "js": ["js/hooks/duckduckgo.js"],
+      "matches": ["*://*.duckduckgo.com/*"],
+      "run_at": "document_start"
+    },
+    {
+      "js": ["js/plugins/duckduckgo.js"],
+      "matches": ["*://*.duckduckgo.com/*"],
+      "run_at": "document_end"
+    },
+    {
       "js": [
         "js/plugins/mediawiki_a.js",
         "js/plugins/flickr_a.js",
