@@ -3535,12 +3535,23 @@ var hoverZoom = {
       }
     }
 
+    // true when typing in a field, incl. rich text editors and fields inside an open shadow root
+    function isTypingInField(event) {
+      const nativeEvent = event.originalEvent || event;
+      let target = nativeEvent.composedPath && nativeEvent.composedPath()[0];
+      if (!target || target.nodeType !== Node.ELEMENT_NODE) {
+        target = event.target;
+      }
+      return (
+        !!target &&
+        (["INPUT", "TEXTAREA", "SELECT"].indexOf(target.tagName) > -1 ||
+          target.isContentEditable === true)
+      );
+    }
+
     function documentOnKeyDown(event) {
       // Skips if an input controlled is focused
-      if (
-        event.target &&
-        ["INPUT", "TEXTAREA", "SELECT"].indexOf(event.target.tagName) > -1
-      ) {
+      if (isTypingInField(event)) {
         return;
       }
 
@@ -3708,32 +3719,27 @@ var hoverZoom = {
     }
 
     function documentOnKeyUp(event) {
-      // Skips if an input controlled is focused
-      if (
-        event.target &&
-        ["INPUT", "TEXTAREA", "SELECT"].indexOf(event.target.tagName) > -1
-      ) {
-        return;
-      }
-
       const keyCode = event.which;
       const isPendingKeyUp = pendingKeyUpAction === keyCode;
       if (isPendingKeyUp) {
         pendingKeyUpAction = null;
       }
 
+      // in a text field, only release keys that were held before it got focus
+      const typing = isTypingInField(event);
+
       // Action key (zoom image) is released
-      if (keyCode === options.actionKey) {
+      if (keyCode === options.actionKey && (!typing || actionKeyDown)) {
         actionKeyDown = false;
         closeHoverZoomViewer();
       }
       // Full zoom key is released
-      if (keyCode === options.fullZoomKey) {
+      if (keyCode === options.fullZoomKey && (!typing || fullZoomKeyDown)) {
         fullZoomKeyDown = false;
         $(this).mousemove();
       }
       // Hide key is released
-      if (keyCode === options.hideKey) {
+      if (keyCode === options.hideKey && (!typing || hideKeyDown)) {
         hideKeyDown = false;
         if (imgFullSize) {
           hz.hzViewer.show();
@@ -3741,10 +3747,11 @@ var hoverZoom = {
         }
         $(this).mousemove();
       }
-      // the following keys are processed only if an image is displayed
-      if (imgFullSize) {
+      // the following keys are processed only if an image is displayed, or released in a text field
+      if (imgFullSize || typing) {
         if (
           isPendingKeyUp &&
+          !typing &&
           !event.ctrlKey &&
           !event.altKey &&
           !event.metaKey
@@ -3770,26 +3777,26 @@ var hoverZoom = {
           }
         }
         // "+" key is released
-        if (event.which == 107) {
-          event.preventDefault();
+        if (event.which == 107 && (!typing || plusKeyDown)) {
+          if (!typing) event.preventDefault();
           plusKeyDown = false;
           zoomSpeedFactor = 1; // reset zoom speed factor on locked images & videos
         }
         // "-" key is released
-        if (event.which == 109) {
-          event.preventDefault();
+        if (event.which == 109 && (!typing || minusKeyDown)) {
+          if (!typing) event.preventDefault();
           minusKeyDown = false;
           zoomSpeedFactor = 1; // reset zoom speed factor on locked images & videos
         }
         // "Arrow Up" key is released
-        if (event.which == 38) {
-          event.preventDefault();
+        if (event.which == 38 && (!typing || arrowUpKeyDown)) {
+          if (!typing) event.preventDefault();
           arrowUpKeyDown = false;
           zoomSpeedFactor = 1; // reset zoom speed factor on locked images & videos
         }
         // "Arrow Down" key is released
-        if (event.which == 40) {
-          event.preventDefault();
+        if (event.which == 40 && (!typing || arrowDownKeyDown)) {
+          if (!typing) event.preventDefault();
           arrowDownKeyDown = false;
           zoomSpeedFactor = 1; // reset zoom speed factor on locked images & videos
         }
