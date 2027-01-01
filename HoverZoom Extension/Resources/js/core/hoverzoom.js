@@ -3324,7 +3324,7 @@ var hoverZoom = {
     // deals with messages sent by background.js
     function onMessage(message, sender, sendResponse) {
       if (message.action === "optionsChanged") {
-        options = message.options;
+        options = { ...options, ...message.options }; // the popup only sends extensionEnabled
         applyOptions();
       }
     }
