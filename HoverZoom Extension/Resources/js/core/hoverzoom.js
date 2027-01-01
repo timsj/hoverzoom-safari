@@ -542,8 +542,8 @@ var hoverZoom = {
         hz.displayImgLoader("loading", position);
         return;
       } else {
-        // img fully loaded
-        loading = false;
+        // img fully loaded, unless a gallery is still loading its next image
+        if (imgFullSize[0].complete !== false) loading = false;
         imgFullSize.css({ "background-image": "" }); // remove background image displayed during loading
 
         imgFullSize.width("auto").height("auto");
@@ -893,7 +893,8 @@ var hoverZoom = {
       const redditMatch = srcDetails.url.match(
         /https?:\/\/v\.redd\.it\/([a-zA-Z0-9]+)/,
       );
-      if (redditMatch) {
+      // A signed playlist address can have higher resolutions, so keep it.
+      if (redditMatch && !isPlaylistLink(srcDetails.url)) {
         srcDetails.url = `https://v.redd.it/${redditMatch[1]}/HLSPlaylist.m3u8`;
         delete srcDetails.audioUrl;
       }
@@ -1114,6 +1115,8 @@ var hoverZoom = {
         audioControls = null;
         viewerLocked = false;
       }
+
+      syncWheelListener();
     }
 
     function stopMedias() {
@@ -1225,6 +1228,7 @@ var hoverZoom = {
           viewerLocked = false;
         }
         srcDetails.url = null;
+        syncWheelListener();
       }
 
       if (now) {
@@ -1240,6 +1244,12 @@ var hoverZoom = {
     var lastMousePosTop = -1,
       lastMousePosLeft = -1,
       cursorHideTimeout = 0;
+
+    // when the mouse last moved, or the page moved something else under it
+    let hoverTime = 0;
+    function updateHoverTime() {
+      hoverTime = performance.now();
+    }
 
     function documentMouseMove(event) {
       if (
@@ -1294,6 +1304,7 @@ var hoverZoom = {
       if (explicitCall) {
         links = hz.currentLink;
       } else {
+        updateHoverTime();
         mousePos = { top: event.pageY, left: event.pageX };
         links = target.parents(".hoverZoomLink");
         if (target.hasClass("hoverZoomLink")) {
@@ -1374,12 +1385,14 @@ var hoverZoom = {
               clearTimeout(loadFullSizeImageTimeout);
 
               // if the action key has been pressed over an image, no delay is applied
-              const delay =
-                actionKeyDown || explicitCall
-                  ? 0
-                  : isVideoLink(srcDetails.url)
-                    ? options.displayDelayVideo
-                    : options.displayDelay;
+              let delay = actionKeyDown
+                ? 0
+                : isVideoLink(srcDetails.url)
+                  ? options.displayDelayVideo
+                  : options.displayDelay;
+              // the time a plugin spent looking up the source counts towards the delay
+              if (explicitCall)
+                delay = Math.max(0, delay - (performance.now() - hoverTime));
 
               // a pending fade-out close must not wipe this new source
               currentSrcToken++;
@@ -1454,7 +1467,7 @@ var hoverZoom = {
       switch (mouseButtonKey) {
         case options.actionKey:
           actionKeyDown = true;
-          $(img).mousemove();
+          $(img).trigger("mousemove");
           if (loading || imgFullSize) {
             return false;
           }
@@ -1466,12 +1479,14 @@ var hoverZoom = {
           options.extensionEnabled = !options.extensionEnabled;
           if (!options.extensionEnabled) {
             // close zoomed image or video
-            viewerLocked = false;
-            if (hz.hzViewer) {
-              stopMedias();
-              hz.hzViewer.hide();
-            }
-            if (imgFullSize) {
+            const hadMedia = Boolean(imgFullSize);
+            fullZoomKeyDown = false;
+            loading = false;
+            hz.currentLink = null;
+            clearTimeout(loadFullSizeImageTimeout);
+            closeHoverZoomViewer(true);
+            syncWheelListener();
+            if (hadMedia) {
               return false;
             }
           }
@@ -1505,6 +1520,7 @@ var hoverZoom = {
               pauseMedias();
               hz.hzViewer.hide();
             }
+            syncWheelListener();
             if (imgFullSize) {
               return false;
             }
@@ -1747,7 +1763,7 @@ var hoverZoom = {
           break;
         case options.fullZoomKey:
           fullZoomKeyDown = false;
-          $(document).mousemove();
+          $(document).trigger("mousemove");
           break;
         case options.hideKey:
           hideKeyDown = false;
@@ -1755,7 +1771,8 @@ var hoverZoom = {
             hz.hzViewer.show();
             playMedias();
           }
-          $(document).mousemove();
+          syncWheelListener();
+          $(document).trigger("mousemove");
           break;
         default:
           if (
@@ -2442,13 +2459,13 @@ var hoverZoom = {
       linkRect.right = linkRect.left + elem.width();
     }
 
-    function displayMsg(msgId) {
+    function displayMsg(msgId, isWarning = true) {
       $("#hzMsg").remove(); // remove previous msg
       let fontSizeCss = getMsgFontSize();
       let msgDiv = $("<div/>", { id: "hzMsg" }).css(msgCss).css(fontSizeCss);
       $("<p/>")
         .text(browser.i18n.getMessage(msgId))
-        .addClass("blinkWarning")
+        .toggleClass("blinkWarning", isWarning)
         .css(msgTextCss)
         .appendTo(msgDiv);
       $(msgDiv).appendTo(hz.hzViewer.hzContainer);
@@ -2612,6 +2629,7 @@ var hoverZoom = {
           .hide()
           .fadeTo(options.fadeDuration, options.picturesOpacity);
       }
+      syncWheelListener();
 
       // The image size is not yet available in the onload so I have to delay the positioning
       setTimeout(
@@ -2637,6 +2655,7 @@ var hoverZoom = {
 
             // Recheck image size to fix image zoom and position
             posViewer();
+            syncWheelListener();
           }
         },
         options.showWhileLoading ? 0 : 10,
@@ -2821,43 +2840,44 @@ var hoverZoom = {
         srcDetails.url === $(this).prop("src") ||
         srcDetails.url === unescape($(this).prop("src"))
       ) {
-        let hoverZoomSrcIndex = hz.currentLink
-          ? hz.currentLink.data().hoverZoomSrcIndex || 0
+        const currentData = hz.currentLink ? hz.currentLink.data() : null;
+        let hoverZoomSrcIndex = currentData
+          ? currentData.hoverZoomSrcIndex || 0
           : 0;
 
         removeMedias();
 
+        if (!currentData || !Array.isArray(currentData.hoverZoomSrc)) {
+          loading = false;
+          return;
+        }
+
         // if "abortOnFirstError" flag is set to true then:
         // - do not try to load next possible source(s)
         // - in case of gallery, do not try to display next images & remove them from list
-        if (hz.currentLink.data().abortOnFirstError) {
+        if (currentData.abortOnFirstError) {
           console.info(
             "[HoverZoom] Failed to load source: " +
               srcDetails.url +
               "\nAborting.",
           );
           if (
-            hz.currentLink.data().hoverZoomGallerySrc &&
-            hz.currentLink.data().hoverZoomGallerySrc.length
+            currentData.hoverZoomGallerySrc &&
+            currentData.hoverZoomGallerySrc.length
           ) {
-            hz.currentLink.data().hoverZoomGallerySrc = hz.currentLink
-              .data()
-              .hoverZoomGallerySrc.slice(
+            currentData.hoverZoomGallerySrc =
+              currentData.hoverZoomGallerySrc.slice(
                 0,
-                hz.currentLink.data().hoverZoomGalleryIndex,
+                currentData.hoverZoomGalleryIndex,
               );
-            hz.currentLink.data().hoverZoomGalleryIndex = 0;
-            hz.currentLink.data().hoverZoomSrc =
-              hz.currentLink.data().hoverZoomGallerySrc[0];
+            currentData.hoverZoomGalleryIndex = 0;
+            currentData.hoverZoomSrc = currentData.hoverZoomGallerySrc[0];
           }
-        } else if (
-          hz.currentLink &&
-          hoverZoomSrcIndex < hz.currentLink.data().hoverZoomSrc.length - 1
-        ) {
+        } else if (hoverZoomSrcIndex < currentData.hoverZoomSrc.length - 1) {
           // if the link has several possible sources, try to load the next one
           hoverZoomSrcIndex++;
-          hz.currentLink.data().hoverZoomSrcIndex = hoverZoomSrcIndex;
-          let nextSrc = hz.currentLink.data().hoverZoomSrc[hoverZoomSrcIndex];
+          currentData.hoverZoomSrcIndex = hoverZoomSrcIndex;
+          let nextSrc = currentData.hoverZoomSrc[hoverZoomSrcIndex];
           console.info(
             "[HoverZoom] Failed to load source: " +
               srcDetails.url +
@@ -3100,22 +3120,44 @@ var hoverZoom = {
       }
     }
 
+    let pluginsToRun = [];
+
     function prepareImgLinks() {
-      cTime("prepareImgLinks");
+      if (pluginsToRun.length) {
+        // previous scan is still running, start again later
+        prepareImgLinksAsync();
+        return;
+      }
       pageActionShown = false;
 
       // Commented this out in version 2.9 for better performances. Keep an eye on it for potential side effects.
       //$('.hoverZoomLink').removeClass('hoverZoomLink').removeData('hoverZoomSrc');
 
-      for (var i = 0; i < hoverZoomPlugins.length; i++) {
-        if (
+      pluginsToRun = hoverZoomPlugins.filter(
+        (plugin) =>
           !options.disabledPlugins.includes(
-            hoverZoomPlugins[i].name.replace(/[^\w\-_]/g, "").toLowerCase(),
-          )
-        )
-          hoverZoomPlugins[i].prepareImgLinks(imgLinksPrepared);
+            plugin.name.replace(/[^\w\-_]/g, "").toLowerCase(),
+          ),
+      );
+      runPlugins();
+    }
+
+    // Each plugin searches the whole page, which adds up on huge pages (e.g. endless scrolling):
+    // pause every 10 ms so the page doesn't freeze
+    function runPlugins() {
+      const start = performance.now();
+      while (pluginsToRun.length && performance.now() - start < 10) {
+        const plugin = pluginsToRun.shift();
+        try {
+          plugin.prepareImgLinks(imgLinksPrepared);
+        } catch (e) {
+          console.error(plugin.name, e);
+        }
       }
-      prepareImgLinksTimeout = null;
+      if (pluginsToRun.length) {
+        setTimeout(runPlugins);
+        return;
+      }
 
       if (options.alwaysPreload) {
         clearTimeout(preloadTimeout);
@@ -3123,7 +3165,6 @@ var hoverZoom = {
       }
 
       prepareDownscaledImagesAsync();
-      cTimeEnd("prepareImgLinks");
     }
 
     var prepareDownscaledImagesDelay = 500,
@@ -3281,11 +3322,13 @@ var hoverZoom = {
     }
 
     function applyOptions() {
-      init();
+      webSiteExcluded = null;
       if (!options.extensionEnabled || isExcludedSite()) {
-        closeHoverZoomViewer();
-        $(document).unbind("mousemove", documentMouseMove);
+        closeHoverZoomViewer(true);
+        unbindEvents();
+        return;
       }
+      init();
     }
 
     var webSiteExcluded = null;
@@ -3335,37 +3378,40 @@ var hoverZoom = {
       observer.observe(document.body, { childList: true, subtree: true });
     }
 
+    function unbindObserver() {
+      observer.disconnect();
+    }
+
     function windowOnDOMMutation(mutations, observer) {
       for (const mutation of mutations) {
         if (mutation.type === "childList" && mutation.addedNodes.length > 0) {
           for (const insertedNode of mutation.addedNodes) {
-            if (insertedNode.nodeType === 1)
+            if (insertedNode.nodeType === 1 && needsScan(insertedNode)) {
               // ELEMENT_NODE
-              onNodeInserted(insertedNode);
+              // both process the whole page, so once per batch of mutations is enough
+              prepareImgLinksAsync();
+              bindJsaction();
+              return;
+            }
           }
         }
       }
     }
 
-    function onNodeInserted(insertedNode) {
-      if (
-        insertedNode.nodeName === "A" ||
-        insertedNode.nodeName === "IMG" ||
-        insertedNode.getElementsByTagName("A").length > 0 ||
-        insertedNode.getElementsByTagName("IMG").length > 0
-      ) {
-        if (
-          insertedNode.id !== "hzViewer" &&
-          insertedNode.id !== "hzDownscaled" &&
-          insertedNode.id !== "hzLoader" &&
-          (insertedNode.parentNode === null ||
-            (insertedNode.parentNode.id !== "hzViewer" &&
-              insertedNode.parentNode.id !== "hzContainer"))
-        ) {
-          prepareImgLinksAsync();
-        }
-        bindJsaction();
-      }
+    // true if a link or an image has been added to the page, HZ+ own elements excepted
+    function needsScan(insertedNode) {
+      return (
+        (insertedNode.nodeName === "A" ||
+          insertedNode.nodeName === "IMG" ||
+          insertedNode.getElementsByTagName("A").length > 0 ||
+          insertedNode.getElementsByTagName("IMG").length > 0) &&
+        insertedNode.id !== "hzViewer" &&
+        insertedNode.id !== "hzDownscaled" &&
+        insertedNode.id !== "hzLoader" &&
+        (insertedNode.parentNode === null ||
+          (insertedNode.parentNode.id !== "hzViewer" &&
+            insertedNode.parentNode.id !== "hzContainer"))
+      );
     }
 
     function windowOnLoad(event) {
@@ -3374,17 +3420,83 @@ var hoverZoom = {
 
     var lastScrollTop = 0;
     var deltaMin = 1000;
+    let wheelListenerBound = false;
+
+    function needsWheelListener() {
+      if (
+        !options.extensionEnabled ||
+        !imgFullSize ||
+        !hz.hzViewer ||
+        hideKeyDown
+      ) {
+        return false;
+      }
+      const el = hz.hzViewer[0];
+      if (
+        !el ||
+        el.style.display === "none" ||
+        el.style.visibility === "hidden"
+      ) {
+        return false;
+      }
+      if (viewerLocked) {
+        return true;
+      }
+      const data = hz.currentLink ? hz.currentLink.data() : null;
+      if (
+        options.galleriesMouseWheel &&
+        data &&
+        data.hoverZoomGallerySrc &&
+        data.hoverZoomGallerySrc.length > 1
+      ) {
+        return true;
+      }
+      if (!options.disableMouseWheelForVideo && imgFullSize.is("video")) {
+        return true;
+      }
+      return false;
+    }
+
+    function unbindWheelListener() {
+      if (wheelListenerBound) {
+        window.removeEventListener("wheel", documentOnMouseWheel);
+        wheelListenerBound = false;
+      }
+    }
+
+    function syncWheelListener() {
+      const needed = needsWheelListener();
+      if (needed && !wheelListenerBound) {
+        window.addEventListener("wheel", documentOnMouseWheel, {
+          passive: false,
+        });
+        wheelListenerBound = true;
+      } else if (!needed && wheelListenerBound) {
+        unbindWheelListener();
+      }
+    }
+
+    function unbindEvents() {
+      unbindObserver();
+      wnd.off(".hzCore");
+      $(document).off(".hzCore");
+      hzKeyListener = null;
+      window.removeEventListener("mouseover", updateHoverTime, true);
+      unbindWheelListener();
+    }
+
     function bindEvents() {
+      unbindEvents();
       bindObserver();
       wnd
-        .on("load", windowOnLoad)
-        .scroll(cancelSourceLoading)
-        .blur(cancelSourceLoading);
+        .on("load.hzCore", windowOnLoad)
+        .on("scroll.hzCore", cancelSourceLoading)
+        .on("blur.hzCore", cancelSourceLoading);
 
       // to deal with lazy loading : prepare imgs links when user scrolls down more than deltaMin pixels, even if no node inserted
       // for instance, on TripAdvisor:
       // img's src placeholder is replaced by real img url stored in data-lazyurl as user scrolls down
-      $(document).on("scroll mousewheel", function () {
+      $(document).on("scroll.hzCore", function () {
         let scrollTop = window.scrollY || document.documentElement.scrollTop; // Credits: "https://github.com/qeremy/so/blob/master/so.dom.js#L426"
         if (scrollTop < lastScrollTop) {
           lastScrollTop = scrollTop < 0 ? 0 : scrollTop; // For Mobile or negative scrolling
@@ -3395,54 +3507,47 @@ var hoverZoom = {
       });
 
       // needed when navigating galleries fullscreen
-      $(document).on("click", function () {
+      $(document).on("click.hzCore", function () {
         prepareImgLinksAsync();
       });
-      $(document).mouseup(prepareImgLinksAsync);
+      $(document).on("mouseup.hzCore", prepareImgLinksAsync);
 
-      $(document).contextmenu(documentContextMenu);
+      $(document).on("contextmenu.hzCore", documentContextMenu);
       $(document)
-        .mousemove(documentMouseMove)
-        .mousedown(documentMouseDown)
-        .mouseleave(cancelSourceLoading);
-      $(document).on("mouseup", function (event) {
+        .on("mousemove.hzCore", documentMouseMove)
+        .on("mousedown.hzCore", documentMouseDown)
+        .on("mouseleave.hzCore", cancelSourceLoading);
+      $(document).on("mouseup.hzCore", function (event) {
         documentMouseUp(event);
       });
-      $(document).keydown(documentOnKeyDown).keyup(documentOnKeyUp);
-      window.addEventListener("wheel", documentOnMouseWheel, {
-        passive: false,
-      });
+      hzKeyListener = windowOnKey;
+      window.addEventListener("mouseover", updateHoverTime, true); // capture: must run before the plugins' handlers
       if (options.zoomVideos) {
         // don't pass the event as 'now': a tab switch must not force-close a locked viewer
-        $(document).on("visibilitychange", () => closeHoverZoomViewer());
+        $(document).on("visibilitychange.hzCore", () => closeHoverZoomViewer());
       }
 
+      syncWheelListener();
       bindJsaction();
     }
 
     // jsaction hides binding performed at document level by HZ+ in bindEvents() function, so some extra bindings are needed
     // note: jsaction is used by Google Maps (at least)
+    const jsactionMousemoveBound = new WeakSet();
     function bindJsaction() {
       $("[jsaction*=mousemove]").each(function () {
-        //if (getEventListeners(this)['mousemove'] == undefined) // only works in Chrome console
-        if (
-          $._data(this, "events") == undefined ||
-          $._data(this, "events")["mousemove"] == undefined
-        )
+        if (!jsactionMousemoveBound.has(this)) {
+          jsactionMousemoveBound.add(this);
           $(this).on("mousemove", documentMouseMove);
-      });
-
-      $("[jsaction*=keyup]").each(function () {
-        if (
-          $._data(this, "events") == undefined ||
-          $._data(this, "events")["keyup"] == undefined
-        )
-          $(this).on("keyup", documentOnKeyUp);
+        }
       });
     }
 
     function documentOnMouseWheel(event) {
-      if (!imgFullSize) { return; }
+      if (!needsWheelListener()) {
+        unbindWheelListener();
+        return;
+      }
 
       var now = Date.now();
       var link = hz.currentLink,
@@ -3549,9 +3654,53 @@ var hoverZoom = {
       );
     }
 
+    // Returns true for browser or page shortcuts like Ctrl+F. A modifier used as an action key doesn't count:
+    // it's held down while the other action keys are pressed.
+    function isShortcut(event) {
+      const heldKeys = [
+        event.which,
+        options.actionKey,
+        options.fullZoomKey,
+        options.hideKey,
+      ];
+      return (
+        (event.ctrlKey && !heldKeys.includes(17)) ||
+        (event.altKey && !heldKeys.includes(18)) ||
+        (event.metaKey && !heldKeys.includes(91))
+      );
+    }
+
+    const consumedKeys = new Set();
+
+    // Called by js/keyCapture.js. Keys used by Hover Zoom+ are hidden from the page and other extensions,
+    // all other keys are left untouched.
+    function windowOnKey(event) {
+      let consumed;
+      if (event.type === "keydown") {
+        consumed = documentOnKeyDown(event) === false;
+        if (!event.repeat) {
+          consumedKeys[consumed ? "add" : "delete"](event.which);
+        }
+      } else {
+        documentOnKeyUp(event);
+        // a page that got the key press must also get its release
+        consumed = consumedKeys.delete(event.which);
+      }
+      if (consumed) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }
+    }
+
+    // Returns false if the key was used
     function documentOnKeyDown(event) {
       // Skips if an input controlled is focused
       if (isTypingInField(event)) {
+        return;
+      }
+
+      if (isShortcut(event)) {
+        pendingKeyUpAction = null;
         return;
       }
 
@@ -3565,12 +3714,14 @@ var hoverZoom = {
         options.extensionEnabled = !options.extensionEnabled;
         if (!options.extensionEnabled) {
           // close zoomed image or video
-          viewerLocked = false;
-          if (hz.hzViewer) {
-            stopMedias();
-            hz.hzViewer.hide();
-          }
-          if (imgFullSize) {
+          const hadMedia = Boolean(imgFullSize);
+          fullZoomKeyDown = false;
+          loading = false;
+          hz.currentLink = null;
+          clearTimeout(loadFullSizeImageTimeout);
+          closeHoverZoomViewer(true);
+          syncWheelListener();
+          if (hadMedia) {
             return false;
           }
         }
@@ -3579,7 +3730,7 @@ var hoverZoom = {
       // Action key (zoom image) is pressed down
       if (keyCode === options.actionKey && !actionKeyDown) {
         actionKeyDown = true;
-        $(this).mousemove();
+        $(document).trigger("mousemove");
         if (loading || imgFullSize) {
           return false;
         }
@@ -3616,6 +3767,7 @@ var hoverZoom = {
           pauseMedias();
           hz.hzViewer.hide();
         }
+        syncWheelListener();
         if (imgFullSize) {
           return false;
         }
@@ -3646,29 +3798,24 @@ var hoverZoom = {
           copyLink();
           return false;
         }
-        // "Previous image" key
-        if (keyCode === options.prevImgKey) {
-          var linkData = hz.currentLink ? hz.currentLink.data() : null;
+        // "Previous image" and "Next image" keys
+        if (keyCode === options.prevImgKey || keyCode === options.nextImgKey) {
+          const direction = keyCode === options.prevImgKey ? -1 : 1;
+          const linkData = hz.currentLink ? hz.currentLink.data() : null;
           if (
             linkData &&
             linkData.hoverZoomGallerySrc &&
             linkData.hoverZoomGallerySrc.length > 1
-          )
-            rotateGalleryImg(-1);
-          else changeVideoPosition(-parseInt(options.videoPositionStep));
-          return false;
-        }
-        // "Next image" key
-        if (keyCode === options.nextImgKey) {
-          var linkData = hz.currentLink ? hz.currentLink.data() : null;
-          if (
-            linkData &&
-            linkData.hoverZoomGallerySrc &&
-            linkData.hoverZoomGallerySrc.length > 1
-          )
-            rotateGalleryImg(1);
-          else changeVideoPosition(parseInt(options.videoPositionStep));
-          return false;
+          ) {
+            rotateGalleryImg(direction);
+            return false;
+          }
+          if (imgFullSize.is("video")) {
+            changeVideoPosition(
+              direction * parseInt(options.videoPositionStep),
+            );
+            return false;
+          }
         }
         // "Flip image" key
         if (keyCode === options.flipImageKey) {
@@ -3680,30 +3827,37 @@ var hoverZoom = {
           rotateImage();
           return false;
         }
+        // These keys act on release, see documentOnKeyUp
+        if (
+          (keyCode === options.openImageInWindowKey ||
+            keyCode === options.openImageInTabKey ||
+            keyCode === options.saveImageKey) &&
+          !event.ctrlKey &&
+          !event.altKey &&
+          !event.metaKey
+        ) {
+          return false;
+        }
         // "+" key is pressed
-        if (event.which == 107) {
-          event.preventDefault();
+        if (viewerLocked && event.which == 107) {
           plusKeyDown = true;
           zoomSpeedFactor = 1; // reset zoom speed factor on locked images & videos
           return false;
         }
         // "-" key is pressed
-        if (event.which == 109) {
-          event.preventDefault();
+        if (viewerLocked && event.which == 109) {
           minusKeyDown = true;
           zoomSpeedFactor = 1; // reset zoom speed factor on locked images & videos
           return false;
         }
         // "Arrow Up" key is pressed
-        if (event.which == 38) {
-          event.preventDefault();
+        if (viewerLocked && event.which == 38) {
           arrowUpKeyDown = true;
           zoomSpeedFactor = 1; // reset zoom speed factor on locked images & videos
           return false;
         }
         // "Arrow Down" key is pressed
-        if (event.which == 40) {
-          event.preventDefault();
+        if (viewerLocked && event.which == 40) {
           arrowDownKeyDown = true;
           zoomSpeedFactor = 1; // reset zoom speed factor on locked images & videos
           return false;
@@ -3736,7 +3890,7 @@ var hoverZoom = {
       // Full zoom key is released
       if (keyCode === options.fullZoomKey && (!typing || fullZoomKeyDown)) {
         fullZoomKeyDown = false;
-        $(this).mousemove();
+        $(document).trigger("mousemove");
       }
       // Hide key is released
       if (keyCode === options.hideKey && (!typing || hideKeyDown)) {
@@ -3745,7 +3899,8 @@ var hoverZoom = {
           hz.hzViewer.show();
           playMedias();
         }
-        $(this).mousemove();
+        syncWheelListener();
+        $(document).trigger("mousemove");
       }
       // the following keys are processed only if an image is displayed, or released in a text field
       if (imgFullSize || typing) {
@@ -3778,25 +3933,21 @@ var hoverZoom = {
         }
         // "+" key is released
         if (event.which == 107 && (!typing || plusKeyDown)) {
-          if (!typing) event.preventDefault();
           plusKeyDown = false;
           zoomSpeedFactor = 1; // reset zoom speed factor on locked images & videos
         }
         // "-" key is released
         if (event.which == 109 && (!typing || minusKeyDown)) {
-          if (!typing) event.preventDefault();
           minusKeyDown = false;
           zoomSpeedFactor = 1; // reset zoom speed factor on locked images & videos
         }
         // "Arrow Up" key is released
         if (event.which == 38 && (!typing || arrowUpKeyDown)) {
-          if (!typing) event.preventDefault();
           arrowUpKeyDown = false;
           zoomSpeedFactor = 1; // reset zoom speed factor on locked images & videos
         }
         // "Arrow Down" key is released
         if (event.which == 40 && (!typing || arrowDownKeyDown)) {
-          if (!typing) event.preventDefault();
           arrowDownKeyDown = false;
           zoomSpeedFactor = 1; // reset zoom speed factor on locked images & videos
         }
@@ -4226,6 +4377,8 @@ var hoverZoom = {
 
     // get all headers from servers
     function getAdditionalInfosFromServer(url) {
+      if (options.detailsLocation === "none") return; // only shown in details
+
       // check if additional infos already received
       let additionaInfos = sessionStorage.getItem("hoverZoomAdditionalInfos");
       if (additionaInfos) {
@@ -4414,6 +4567,7 @@ var hoverZoom = {
             .pop()
             .split(":")[0]
             .replace(regexForbiddenChars, "");
+          filename = filename.replace(/\.gif$/, ".mp4"); // reddit's mp4 versions of GIFs, sample: preview.redd.it/<id>.gif?format=mp4
           if (filename === "") {
             filename = "video";
           }
@@ -4577,42 +4731,72 @@ var hoverZoom = {
           ? srcDetails.audioUrl
           : srcDetails.url;
       if (!url) return;
-      navigator.clipboard.writeText(url);
+      showCopyResult(() => navigator.clipboard.writeText(url));
     }
 
     function copyImage() {
       if (!srcDetails.url) return;
       const url = srcDetails.url.replaceAll(" ", "%20");
-      const img = new Image();
-      const c = document.createElement("canvas");
-      const ctx = c.getContext("2d");
+      // Don't wait for the image before calling write(): it fails if the page has lost focus in the meantime
+      showCopyResult(() =>
+        navigator.clipboard.write([
+          new ClipboardItem({ "image/png": getPngBlob(url) }),
+        ]),
+      );
+    }
 
-      // Converts an image into a blob in order to write to the clipboard
-      function setCanvasImage(path, func) {
-        img.onload = function () {
-          c.width = this.naturalWidth;
-          c.height = this.naturalHeight;
-          ctx.drawImage(this, 0, 0);
-          c.toBlob((blob) => {
-            func(blob);
-          }, "image/png");
-        };
-        // Cross origin required to be set in order to convert canvas to blob
-        img.setAttribute("crossorigin", "anonymous");
-        img.src = path;
+    // Converts an image into a blob in order to write to the clipboard
+    async function getPngBlob(url) {
+      if (srcDetails.video || srcDetails.audio || srcDetails.playlist) {
+        throw new Error("Only images can be copied");
       }
-
-      setCanvasImage(url, (imgBlob) => {
-        cLog("Copying image to clipboard");
-        navigator.clipboard
-          .write([new ClipboardItem({ "image/png": imgBlob })])
-          .then((e) => {
-            cLog("Image copied to clipboard");
-          })
-          .catch((e) => {
-            cLog(e);
-          });
+      let img = new Image();
+      // Cross-origin required to be set in order to convert canvas to blob
+      img.crossOrigin = "anonymous";
+      img.src = url;
+      try {
+        await img.decode();
+      } catch {
+        // Many servers don't allow cross-origin access, but the background script is not affected by that
+        const dataUrl = await browser.runtime.sendMessage({
+          action: "ajaxGet",
+          response: "DATA_URL",
+          url: url,
+        });
+        if (!dataUrl) throw new Error("Failed to load " + url);
+        // not loaded through an <img>, which the page's CSP could block
+        const bytes = Uint8Array.from(atob(dataUrl.split(",")[1]), (c) =>
+          c.charCodeAt(0),
+        );
+        img = await createImageBitmap(new Blob([bytes]));
+      }
+      const c = document.createElement("canvas");
+      c.width = img.naturalWidth || img.width;
+      c.height = img.naturalHeight || img.height;
+      c.getContext("2d").drawImage(img, 0, 0);
+      return new Promise((resolve, reject) => {
+        c.toBlob(
+          (blob) =>
+            blob
+              ? resolve(blob)
+              : reject(new Error("Failed to convert " + url)),
+          "image/png",
+        );
       });
+    }
+
+    async function showCopyResult(copy) {
+      let copied = true;
+      try {
+        await copy();
+      } catch (e) {
+        cLog(e);
+        copied = false;
+      }
+      if (!hz.hzViewer || !imgFullSize) return;
+      displayMsg(copied ? "msgCopied" : "msgCopyFailed", !copied);
+      const msg = $("#hzMsg");
+      setTimeout(() => msg.remove(), 2000);
     }
 
     function saveImg() {
@@ -4985,8 +5169,9 @@ var hoverZoom = {
       }
     }
 
+    // reused, so that preloading another image cancels the previous download
+    const preloadImg = new Image();
     function preloadGalleryImage(index) {
-      var preloadImg = new Image();
       preloadImg.src = hz.currentLink.data().hoverZoomGallerySrc[index][0];
     }
 
@@ -5006,7 +5191,6 @@ var hoverZoom = {
       maxWidth(options.maxWidth);
       maxHeight(options.maxHeight);
 
-      webSiteExcluded = null;
       body100pct =
         body.css("position") != "static" ||
         (body.css("padding-left") == "0px" &&
@@ -5116,10 +5300,12 @@ var hoverZoom = {
   // an image or a element with a background image.
   // If image and backgroundImage are both present: choose image
   getThumbUrl: function (el) {
+    // most common case, avoids a costly call to getComputedStyle
+    if (el.src && !hoverZoom.isEmbeddedImg(el.src)) return el.src;
+
     var compStyle = el && el.nodeType == 1 ? getComputedStyle(el) : false,
       backgroundImage = compStyle ? compStyle.backgroundImage : "none";
 
-    var imageSrc = "";
     var backgroundImageSrc = "";
 
     if (backgroundImage.indexOf("url") !== -1) {
@@ -5131,13 +5317,7 @@ var hoverZoom = {
           .replace(/"/g, "");
     }
 
-    if (hoverZoom.isEmbeddedImg(el.src))
-      imageSrc = ""; // discard embedded images
-    else imageSrc = el.src;
-
-    return (
-      imageSrc || el.getAttribute("data-src") || backgroundImageSrc || el.href
-    );
+    return el.getAttribute("data-src") || backgroundImageSrc || el.href;
   },
 
   // Embedded image url look like:  "data:image/png;base64,Base64 encoded string of the image"
@@ -5152,7 +5332,7 @@ var hoverZoom = {
     // Use native matches(':hover') since jQuery doesn't support :hover pseudo-selector
     if ((el.length > 0 && el[0].matches(":hover")) || force) {
       hoverZoom.currentLink = el;
-      $(document).mousemove();
+      $(document).trigger("mousemove");
     }
   },
 
@@ -5164,28 +5344,25 @@ var hoverZoom = {
       );
 
       // If the user clicks the image, this simulates a click underneath
-      hoverZoom.hzViewer.click(function (event) {
+      hoverZoom.hzViewer.on("click", function (event) {
         // Locked video clicks control playback, don't forward them to the page.
         if (event.target.tagName === "VIDEO") return;
         if (hoverZoom.currentLink && hoverZoom.currentLink.length) {
-          var simEvent = document.createEvent("MouseEvents");
-          simEvent.initMouseEvent(
-            "click",
-            event.bubbles,
-            event.cancelable,
-            event.view,
-            event.detail,
-            event.screenX,
-            event.screenY,
-            event.clientX,
-            event.clientY,
-            event.ctrlKey,
-            event.altKey,
-            event.shiftKey,
-            event.metaKey,
-            event.button,
-            null,
-          );
+          var simEvent = new MouseEvent("click", {
+            bubbles: event.bubbles,
+            cancelable: event.cancelable,
+            view: event.view,
+            detail: event.detail,
+            screenX: event.screenX,
+            screenY: event.screenY,
+            clientX: event.clientX,
+            clientY: event.clientY,
+            ctrlKey: event.ctrlKey,
+            altKey: event.altKey,
+            shiftKey: event.shiftKey,
+            metaKey: event.metaKey,
+            button: event.button,
+          });
           hoverZoom.currentLink[0].dispatchEvent(simEvent);
         }
       });
@@ -5379,7 +5556,8 @@ var hoverZoom = {
       url.indexOf("https:") !== 0 &&
       url.indexOf("file:") !== 0 &&
       url.indexOf("blob:http:") !== 0 &&
-      url.indexOf("blob:https:") !== 0
+      url.indexOf("blob:https:") !== 0 &&
+      url.indexOf("data:") !== 0
     ) {
       if (url.indexOf("//") !== 0) {
         if (url.indexOf("/") === 0) {

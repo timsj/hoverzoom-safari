@@ -42,6 +42,16 @@ function isValidFetchUrl(urlString) {
   }
 }
 
+// FileReader rather than Uint8Array.toBase64(), which needs Safari 18.2
+function blobToDataUrl(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(blob);
+  });
+}
+
 // Performs an ajax request
 async function ajaxRequest(request, sendResponse) {
   const response = request.response;
@@ -77,6 +87,9 @@ async function ajaxRequest(request, sendResponse) {
         sendResponse({ url: request.url, headers: headers });
       } else {
         switch (response) {
+          case "DATA_URL":
+            sendResponse(await blobToDataUrl(await fetchResponse.blob()));
+            break;
           case "URL":
             sendResponse(fetchResponse.url);
             break;
