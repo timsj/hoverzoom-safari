@@ -16,7 +16,8 @@ hoverZoomPlugins.push({
       /\/[^:\/]*[^:]\.(?:flac|m4a|mp3|oga|ogg|opus|wav)(?:[\?#].*)?(?:\/)?$/i;
 
     // Handle <a href> elements pointing to image files
-    $("a[href]")
+    // "#..." links stay on this page, even if its own address looks like an image
+    $('a[href]:not([href^="#"])')
       .filter(function () {
         if (typeof this.href != "string") return false;
         if (this.href.substr(0, 10).toLowerCase() === "data:image")
